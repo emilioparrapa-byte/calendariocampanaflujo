@@ -1,0 +1,309 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font-sans,'system-ui');background:transparent;color:var(--color-text-primary)}
+input,button{font-family:inherit;font-size:14px;border-radius:var(--border-radius-md,8px)}
+input{display:block;width:100%;padding:8px 12px;border:0.5px solid var(--color-border-secondary,#ccc);background:var(--color-background-primary);color:var(--color-text-primary);outline:none}
+input:focus{box-shadow:0 0 0 2px var(--color-border-info,#3b82f6)}
+button{padding:8px 14px;border:0.5px solid var(--color-border-secondary,#ccc);background:var(--color-background-primary);color:var(--color-text-primary);cursor:pointer}
+button:hover{background:var(--color-background-secondary)}
+button:active{transform:scale(0.98)}
+.app{max-width:480px;margin:0 auto;padding:1rem;position:relative;min-height:100vh}
+.overlay{position:absolute;inset:0;min-height:100%;background:rgba(0,0,0,0.45);display:flex;align-items:flex-end;justify-content:center;z-index:100}
+.sheet{background:var(--color-background-primary);border-radius:var(--border-radius-lg,12px) var(--border-radius-lg,12px) 0 0;padding:1.5rem;width:100%;border:0.5px solid var(--color-border-tertiary,#eee)}
+.slot{padding:8px 12px;border-radius:var(--border-radius-md,8px);display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:0.5px solid var(--color-border-tertiary);margin-bottom:5px;transition:opacity .1s}
+.slot:hover{opacity:.8}
+.slot.free{background:var(--color-background-primary)}
+.slot.booked{background:var(--color-background-info);border-color:var(--color-border-info)}
+.slot.mine{background:var(--color-background-success);border-color:var(--color-border-success)}
+.tag{display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:500}
+.tag-free{background:var(--color-background-secondary);color:var(--color-text-tertiary)}
+.tag-booked{background:var(--color-background-info);color:var(--color-text-info)}
+.tag-mine{background:var(--color-background-success);color:var(--color-text-success)}
+.date-btn{flex-shrink:0;padding:6px 12px;border-radius:var(--border-radius-md,8px);font-size:12px;cursor:pointer;border:0.5px solid var(--color-border-tertiary);background:var(--color-background-primary);color:var(--color-text-secondary)}
+.date-btn.active{background:var(--color-background-info);color:var(--color-text-info);border-color:var(--color-border-info);font-weight:500}
+.stat{background:var(--color-background-secondary);border-radius:var(--border-radius-md,8px);padding:10px 12px}
+.err{font-size:12px;color:var(--color-text-danger);margin:4px 0 8px}
+.warn-banner{background:var(--color-background-warning);border:0.5px solid var(--color-border-warning);border-radius:var(--border-radius-md,8px);padding:8px 12px;display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem}
+.toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:10px 20px;border-radius:var(--border-radius-lg,12px);font-size:13px;font-weight:500;z-index:9999;white-space:nowrap;pointer-events:none}
+.section{background:var(--color-background-secondary);border-radius:var(--border-radius-lg,12px);padding:1rem;margin-bottom:.75rem;border:0.5px solid var(--color-border-tertiary)}
+h3{font-size:14px;font-weight:500;margin-bottom:.75rem;color:var(--color-text-primary)}
+.mono{font-family:var(--font-mono,'monospace')}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div id="toast-container"></div>
+  <div id="main"></div>
+  <div id="modal-container"></div>
+</div>
+
+<script>
+const ADMIN_PW = "flujo2024";
+const MAX_SLOTS = 4;
+
+const pad = n => String(n).padStart(2,'0');
+const ALL_SLOTS = Array.from({length:48},(_,i)=>`${pad(Math.floor(i/2))}:${i%2===0?'00':'30'}`);
+
+const todayStr = () => { const d=new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const makeDates = () => Array.from({length:7},(_,i)=>{ const d=new Date(); d.setDate(d.getDate()+i); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; });
+const fmtShort = ds => { const [y,m,d]=ds.split('-'); return new Date(+y,+m-1,+d).toLocaleDateString('es-MX',{weekday:'short',day:'numeric'}); };
+const fmtLong = ds => { const [y,m,d]=ds.split('-'); return new Date(+y,+m-1,+d).toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',year:'numeric'}); };
+
+let state = {
+  dates: makeDates(),
+  selectedDate: todayStr(),
+  bookings: {},
+  loading: true,
+  isAdmin: false,
+  showAdminLogin: false,
+  modal: null,
+  name: '',
+  confirmName: '',
+  adminPwInput: '',
+  adminPwModal: '',
+  err: '',
+  adminErr: '',
+  showQR: false,
+  currentUser: localStorage.getItem('cfl_user') || '',
+};
+
+async function loadBookings() {
+  state.loading = true; render();
+  try {
+    const r = await window.storage.get(`bookings:${state.selectedDate}`);
+    state.bookings = r ? JSON.parse(r.value) : {};
+  } catch { state.bookings = {}; }
+  state.loading = false; render();
+}
+
+async function saveBookings(nb) {
+  await window.storage.set(`bookings:${state.selectedDate}`, JSON.stringify(nb));
+  state.bookings = nb; render();
+}
+
+function showToast(msg, type='success') {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.style.background = type==='success' ? 'var(--color-background-success)' : type==='danger' ? 'var(--color-background-danger)' : 'var(--color-background-info)';
+  t.style.color = type==='success' ? 'var(--color-text-success)' : type==='danger' ? 'var(--color-text-danger)' : 'var(--color-text-info)';
+  t.style.border = `0.5px solid var(--color-border-${type==='success'?'success':type==='danger'?'danger':'info'})`;
+  t.textContent = msg;
+  document.getElementById('toast-container').appendChild(t);
+  setTimeout(()=>t.remove(),3000);
+}
+
+function userSlots(uname) {
+  return Object.values(state.bookings).filter(b=>b.userName.toLowerCase()===uname.toLowerCase()).length;
+}
+
+async function book() {
+  const n = state.name.trim();
+  if (!n) { state.err='Ingresa tu nombre.'; render(); return; }
+  if (userSlots(n) >= MAX_SLOTS) { state.err='Límite de 2 horas alcanzado hoy.'; render(); return; }
+  const nb = {...state.bookings, [state.modal.slot]: {userName:n, bookedAt:new Date().toISOString()}};
+  localStorage.setItem('cfl_user', n);
+  state.currentUser = n;
+  await saveBookings(nb);
+  showToast(`Reservado ${state.modal.slot} para ${n}`);
+  state.modal = null; state.name = ''; render();
+}
+
+async function cancel() {
+  const b = state.bookings[state.modal.slot];
+  const byName = state.confirmName.trim().toLowerCase() === b.userName.toLowerCase();
+  const byAdmin = state.adminPwModal === ADMIN_PW || state.isAdmin;
+  if (!byName && !byAdmin) { state.err='Nombre incorrecto. Solo el titular o admin puede cancelar.'; render(); return; }
+  const nb = {...state.bookings};
+  delete nb[state.modal.slot];
+  await saveBookings(nb);
+  showToast(`Reservación de ${b.userName} cancelada.`, 'info');
+  state.modal = null; state.confirmName = ''; state.adminPwModal = ''; render();
+}
+
+async function adminDeleteAll() {
+  if (!confirm(`¿Borrar TODAS las reservaciones del ${fmtShort(state.selectedDate)}?`)) return;
+  await saveBookings({});
+  showToast('Todas las reservaciones eliminadas.', 'info');
+}
+
+function openModal(slot) {
+  state.modal = {slot, mode: state.bookings[slot] ? 'manage' : 'book'};
+  state.name = state.currentUser || '';
+  state.confirmName = '';
+  state.adminPwModal = '';
+  state.err = '';
+  render();
+}
+
+function render() {
+  const {dates, selectedDate, bookings, loading, isAdmin, showAdminLogin, modal, name, confirmName, adminPwInput, adminPwModal, err, adminErr, showQR, currentUser} = state;
+
+  const totalBooked = Object.keys(bookings).length;
+  const totalFree = 48 - totalBooked;
+
+  // Build main HTML
+  let html = `
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:1.5rem">
+    <div>
+      <h1 style="font-size:18px;font-weight:500">Campana de flujo laminar. Cuarto de Cultivo, Edificio J</h1>
+      <p style="font-size:13px;color:var(--color-text-secondary);margin-top:3px">Reserva hasta 2 horas por día</p>
+    </div>
+    <button onclick="toggleAdmin()" style="font-size:12px">${isAdmin ? 'Salir de admin' : 'Admin'}</button>
+  </div>`;
+
+  if (showAdminLogin && !isAdmin) {
+    html += `<div class="section" style="margin-bottom:.75rem">
+      <h3>Acceso de administrador</h3>
+      <div style="display:flex;gap:8px;margin-bottom:6px">
+        <input type="password" placeholder="Contraseña" id="admin-pw-input" value="${adminPwInput}" oninput="state.adminPwInput=this.value" onkeydown="if(event.key==='Enter')doAdminLogin()" style="flex:1">
+        <button onclick="doAdminLogin()">Entrar</button>
+      </div>
+      ${adminErr ? `<p class="err">${adminErr}</p>` : ''}
+    </div>`;
+  }
+
+  if (isAdmin) {
+    html += `<div class="warn-banner">
+      <span style="font-size:13px;color:var(--color-text-warning);font-weight:500">Modo administrador activo</span>
+      <div style="display:flex;gap:8px">
+        <button onclick="toggleQR()" style="font-size:12px;border-color:var(--color-border-warning);color:var(--color-text-warning)">${showQR ? 'Ocultar QR' : 'Ver QR'}</button>
+        <button onclick="adminDeleteAll()" style="font-size:12px;color:var(--color-text-danger);border-color:var(--color-border-danger)">Borrar todo</button>
+      </div>
+    </div>`;
+    if (showQR) {
+      const url = encodeURIComponent(window.location.href);
+      html += `<div class="section" style="text-align:center">
+        <p style="font-size:12px;color:var(--color-text-secondary);margin-bottom:.75rem">Escanea este QR para abrir la app directamente</p>
+        <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${url}" alt="QR" style="border-radius:8px;display:block;margin:0 auto 8px" onerror="this.replaceWith(Object.assign(document.createElement('p'),{textContent:'Genera el QR en qr-code-generator.com con la URL de esta página.',style:'font-size:12px;color:var(--color-text-secondary)'}))">
+        <p style="font-size:11px;color:var(--color-text-tertiary)">qr-code-generator.com · goqr.me</p>
+      </div>`;
+    }
+  }
+
+  // Stats
+  html += `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:.75rem">
+    <div class="stat"><p style="font-size:11px;color:var(--color-text-secondary);margin-bottom:2px">Ocupados</p><p style="font-size:22px;font-weight:500;color:var(--color-text-info)">${totalBooked}</p></div>
+    <div class="stat"><p style="font-size:11px;color:var(--color-text-secondary);margin-bottom:2px">Disponibles</p><p style="font-size:22px;font-weight:500;color:var(--color-text-success)">${totalFree}</p></div>
+    <div class="stat"><p style="font-size:11px;color:var(--color-text-secondary);margin-bottom:2px">Horas usadas</p><p style="font-size:22px;font-weight:500">${(totalBooked*0.5).toFixed(1)}h</p></div>
+  </div>`;
+
+  // Date tabs
+  html += `<div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:.75rem">`;
+  dates.forEach(d => {
+    html += `<button class="date-btn${d===selectedDate?' active':''}" onclick="selectDate('${d}')">${fmtShort(d)}</button>`;
+  });
+  html += `</div>`;
+
+  html += `<p style="font-size:12px;color:var(--color-text-secondary);margin-bottom:.75rem;text-transform:capitalize">${fmtLong(selectedDate)}</p>`;
+
+  // Legend
+  html += `<div style="display:flex;gap:14px;margin-bottom:.75rem">
+    <span style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--color-text-secondary)">
+      <span style="width:10px;height:10px;border-radius:3px;background:var(--color-background-primary);border:0.5px solid var(--color-border-secondary);display:inline-block"></span>Disponible</span>
+    <span style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--color-text-secondary)">
+      <span style="width:10px;height:10px;border-radius:3px;background:var(--color-background-info);border:0.5px solid var(--color-border-info);display:inline-block"></span>Reservado</span>
+    ${currentUser ? `<span style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--color-text-secondary)">
+      <span style="width:10px;height:10px;border-radius:3px;background:var(--color-background-success);border:0.5px solid var(--color-border-success);display:inline-block"></span>Tus reservas</span>` : ''}
+  </div>`;
+
+  // Slots
+  if (loading) {
+    html += `<p style="font-size:14px;color:var(--color-text-secondary);text-align:center;padding:2rem 0">Cargando...</p>`;
+  } else {
+    ALL_SLOTS.forEach(slot => {
+      const b = bookings[slot];
+      const isMe = b && currentUser && b.userName.toLowerCase() === currentUser.toLowerCase();
+      const cls = b ? (isMe ? 'slot mine' : 'slot booked') : 'slot free';
+      const nextSlot = ALL_SLOTS[ALL_SLOTS.indexOf(slot)+1] || '00:00(+1)';
+      html += `<div class="${cls}" onclick="openModal('${slot}')">
+        <div style="display:flex;align-items:center;gap:10px">
+          <span class="mono" style="font-size:13px;color:${b ? (isMe ? 'var(--color-text-success)' : 'var(--color-text-info)') : 'var(--color-text-secondary)'};min-width:40px">${slot}</span>
+          ${b ? `<span style="font-size:13px;font-weight:500;color:${isMe ? 'var(--color-text-success)' : 'var(--color-text-info)'}">${b.userName}${isMe ? ' (tú)' : ''}</span>` : `<span style="font-size:13px;color:var(--color-text-tertiary)">– ${nextSlot}</span>`}
+        </div>
+        <span class="tag ${b ? (isMe ? 'tag-mine' : 'tag-booked') : 'tag-free'}">${b ? 'Reservado' : 'Libre'}</span>
+      </div>`;
+    });
+  }
+
+  document.getElementById('main').innerHTML = html;
+
+  // Modal
+  let mhtml = '';
+  if (modal) {
+    const b = bookings[modal.slot];
+    const nextSlot = ALL_SLOTS[ALL_SLOTS.indexOf(modal.slot)+1] || '00:00';
+    if (modal.mode === 'book') {
+      mhtml = `<div class="overlay" onclick="if(event.target===this)closeModal()">
+        <div class="sheet">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
+            <h2 style="font-size:16px;font-weight:500">Reservar ${modal.slot} – ${nextSlot}</h2>
+            <button onclick="closeModal()" style="border:none;background:none;font-size:20px;cursor:pointer;color:var(--color-text-secondary);line-height:1;padding:0">×</button>
+          </div>
+          <p style="font-size:13px;color:var(--color-text-secondary);margin-bottom:12px">Bloque de 30 minutos en <strong>${fmtLong(selectedDate)}</strong></p>
+          <input placeholder="Tu nombre" id="name-input" value="${name}" oninput="state.name=this.value;clearErr()" onkeydown="if(event.key==='Enter')book()" style="margin-bottom:8px" autofocus>
+          ${err ? `<p class="err">${err}</p>` : ''}
+          <button onclick="book()" style="width:100%;padding:10px;margin-top:4px;background:var(--color-background-info);color:var(--color-text-info);border-color:var(--color-border-info)">Confirmar reservación</button>
+        </div>
+      </div>`;
+    } else {
+      mhtml = `<div class="overlay" onclick="if(event.target===this)closeModal()">
+        <div class="sheet">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
+            <h2 style="font-size:16px;font-weight:500">${modal.slot} – ${nextSlot}</h2>
+            <button onclick="closeModal()" style="border:none;background:none;font-size:20px;cursor:pointer;color:var(--color-text-secondary);line-height:1;padding:0">×</button>
+          </div>
+          <p style="font-size:13px;color:var(--color-text-secondary);margin-bottom:12px">Reservado por <strong>${b.userName}</strong>. Solo el titular o el admin puede cancelar.</p>
+          <input placeholder="Tu nombre (para verificar)" id="confirm-input" value="${confirmName}" oninput="state.confirmName=this.value;clearErr()" style="margin-bottom:8px">
+          ${!isAdmin ? `<input type="password" placeholder="Contraseña de admin (opcional)" id="modal-pw-input" value="${adminPwModal}" oninput="state.adminPwModal=this.value;clearErr()" style="margin-bottom:8px">` : ''}
+          ${err ? `<p class="err">${err}</p>` : ''}
+          <button onclick="cancel()" style="width:100%;padding:10px;margin-top:4px;color:var(--color-text-danger);border-color:var(--color-border-danger)">Cancelar reservación</button>
+        </div>
+      </div>`;
+    }
+  }
+  document.getElementById('modal-container').innerHTML = mhtml;
+  
+  // Focus inputs
+  setTimeout(() => {
+    const ni = document.getElementById('name-input');
+    if (ni) ni.focus();
+    const api = document.getElementById('admin-pw-input');
+    if (api) api.focus();
+  }, 50);
+}
+
+function toggleAdmin() {
+  if (state.isAdmin) { state.isAdmin = false; state.showQR = false; }
+  else { state.showAdminLogin = !state.showAdminLogin; state.adminErr = ''; }
+  render();
+}
+function doAdminLogin() {
+  if (state.adminPwInput === ADMIN_PW) {
+    state.isAdmin = true; state.showAdminLogin = false; state.adminErr = ''; state.adminPwInput = '';
+    showToast('Modo admin activado');
+  } else { state.adminErr = 'Contraseña incorrecta.'; }
+  render();
+}
+function selectDate(d) { state.selectedDate = d; loadBookings(); }
+function openModal(slot) {
+  state.modal = {slot, mode: state.bookings[slot] ? 'manage' : 'book'};
+  state.name = state.currentUser || '';
+  state.confirmName = ''; state.adminPwModal = ''; state.err = '';
+  render();
+}
+function closeModal() { state.modal = null; render(); }
+function clearErr() { if(state.err){state.err='';render();} }
+function toggleQR() { state.showQR = !state.showQR; render(); }
+
+loadBookings();
+</script>
+</body>
+</html>
+
+
